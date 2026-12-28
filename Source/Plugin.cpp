@@ -127,6 +127,34 @@ public:
         rebuild();
     }
 
+    // loads an audio file in place of a capture; it plays from the start of the song
+    bool loadFile (const juce::File& file)
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+        if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0) return false;
+
+        const int length = (int) juce::jmin (reader->lengthInSamples, (juce::int64) (reader->sampleRate * maxCaptureSeconds));
+        juce::AudioBuffer<float> loaded (2, length);
+        if (! reader->read (&loaded, 0, length, 0, true, true)) return false;
+        {
+            const juce::ScopedLock data (dataLock);
+            {
+                const juce::SpinLock::ScopedLockType lock (audioLock);
+                capturing = false;
+                pending = false;
+                captureRate = reader->sampleRate;
+                captureStart = 0.0;
+                previewPos = -1.0;
+            }
+            regions.clear();
+            dry = std::move (loaded);
+        }
+        rebuild();
+        return true;
+    }
+
     void rebuild()
     {
         const juce::ScopedLock data (dataLock);
@@ -285,7 +313,7 @@ public:
         {
             g.setColour (juce::Colours::white.withAlpha (0.7f));
             g.drawText (proc.capturing ? "Recording... press play in your DAW, then stop"
-                                       : "Press CAPTURE, then play your vocal",
+                                       : "Drop a WAV / MP3 here, press LOAD, or press CAPTURE",
                         getLocalBounds(), juce::Justification::centred);
             return;
         }
@@ -403,12 +431,12 @@ struct DragOut : public juce::TextButton
 };
 
 //==============================================================================
-class PPKEditor : public juce::AudioProcessorEditor, private juce::Timer
+class PPKEditor : public juce::AudioProcessorEditor, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:
     PPKEditor (PPKProcessor& p) : AudioProcessorEditor (p), proc (p), wave (p)
     {
-        for (auto* c : std::initializer_list<juce::Component*> { &capture, &play, &stop, &undo, &del, &clear, &save, &drag, &wave, &amount, &level, &amountLabel, &levelLabel })
+        for (auto* c : std::initializer_list<juce::Component*> { &load, &capture, &play, &stop, &undo, &del, &clear, &save, &drag, &wave, &amount, &level, &amountLabel, &levelLabel })
             addAndMakeVisible (c);
 
         for (int i = 0; i < ppk::NumFx; ++i)
@@ -430,6 +458,14 @@ public:
             if (proc.capturing) proc.finishCapture(); else proc.startCapture();
             wave.selected = -1;
             wave.repaint();
+        };
+        load.onClick = [this]
+        {
+            chooser = std::make_unique<juce::FileChooser> ("Load vocal",
+                juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc)
+                                  { if (fc.getResult().existsAsFile()) open (fc.getResult()); });
         };
         play.onClick = [this] { proc.preview(); };
         stop.onClick = [this] { proc.stopPreview(); };
@@ -468,12 +504,21 @@ public:
         };
 
         setResizable (true, true);
-        setResizeLimits (760, 440, 1600, 1000);
+        setResizeLimits (880, 440, 1600, 1000);
         setSize (900, 520);
         startTimerHz (15);
     }
 
     ~PPKEditor() override { if (proc.pending && ! proc.capturing) proc.finishCapture(); }
+
+    bool isInterestedInFileDrag (const juce::StringArray& files) override
+    {
+        // ignore our own "DRAG TO DAW" file when it passes over the window
+        return files.size() > 0 && ! juce::File (files[0]).getFileName().startsWith ("PPK VOX take")
+            && juce::File (files[0]).hasFileExtension ("wav;mp3;flac;aif;aiff;ogg");
+    }
+
+    void filesDropped (const juce::StringArray& files, int, int) override { open (juce::File (files[0])); }
 
     void paint (juce::Graphics& g) override
     {
@@ -489,7 +534,7 @@ public:
     {
         auto area = getLocalBounds().reduced (12);
         auto top = area.removeFromTop (40);
-        for (auto* b : std::initializer_list<juce::Button*> { &drag, &save, &stop, &play, &capture })
+        for (auto* b : std::initializer_list<juce::Button*> { &drag, &save, &stop, &play, &capture, &load })
             b->setBounds (top.removeFromRight (b == &drag ? 130 : 105).reduced (3));
 
         area.removeFromTop (8);
@@ -509,6 +554,15 @@ public:
     }
 
 private:
+    void open (const juce::File& file)
+    {
+        if (! proc.loadFile (file))
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "PPK VOX",
+                                                    "Could not open this file. Try a WAV file.");
+        wave.selected = -1;
+        wave.repaint();
+    }
+
     void setupSlider (juce::Slider& s, juce::Label& label, const char* name, double lo, double hi, double value)
     {
         label.setText (name, juce::dontSendNotification);
@@ -551,7 +605,7 @@ private:
 
     PPKProcessor& proc;
     Wave wave;
-    juce::TextButton capture { "CAPTURE" }, play { "PREVIEW" }, stop { "STOP" }, undo { "Undo" },
+    juce::TextButton load { "LOAD" }, capture { "CAPTURE" }, play { "PREVIEW" }, stop { "STOP" }, undo { "Undo" },
                      del { "Delete" }, clear { "Clear" }, save { "EXPORT WAV" };
     juce::TextButton tools[ppk::NumFx];
     DragOut drag;
