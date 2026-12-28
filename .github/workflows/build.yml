@@ -1,0 +1,19 @@
+name: Build PPK VOX
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, name: Windows, extra: "-A x64" }
+          - { os: macos-15, name: macOS, extra: '-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"' }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.extra }}
+      - run: cmake --build build --config Release --parallel 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PPK-VOX-${{ matrix.name }}
+          path: build/PPKVOX_artefacts/Release/VST3
